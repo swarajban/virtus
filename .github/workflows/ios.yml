@@ -156,7 +156,7 @@ jobs:
         run: |
           D="python3 ios/ci/duo/duo.py"
           $D devices
-          export DUO_UDID=$($D devices | awk '$3 == "iOS-27-1" {print $1; exit}')
+          export DUO_UDID=$($D devices | grep ' iOS-27-1 ' | awk '{print $1; exit}')
           echo "Duo: $DUO_UDID"
           xcrun simctl boot "$DUO_UDID" || true
           xcrun simctl bootstatus "$DUO_UDID" -b
