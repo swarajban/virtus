@@ -77,24 +77,39 @@ struct ExerciseContent: View {
 
     var body: some View {
         Spread {
-            // Opened sideways: what to lift and the log on one side of the fold,
-            // the rest clock, bar loading and past sessions on the other.
-            logScroll(showsRestAndLoad: false)
-                .bottomActionBar { actionBar }
+            // Opened sideways: the lift and its log on one side of the fold,
+            // with the action bar laid out below them rather than floating over
+            // the editor; the rest clock, target, plates and past sessions on
+            // the other.
+            VStack(spacing: 0) {
+                logScroll(wide: true)
+                actionBar
+            }
         } trailing: {
             VStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 16) {
                     RestTimerBar()
-                    if hasLoadSummary {
-                        GroupedSection("Plates") { loadSummary }
+                    if exercise.calculatedWeight != nil || hasLoadSummary {
+                        VStack(spacing: 12) {
+                            if let calculated = exercise.calculatedWeight {
+                                targetRow(calculated)
+                            }
+                            if exercise.calculatedWeight != nil && hasLoadSummary {
+                                Divider()
+                            }
+                            if hasLoadSummary {
+                                loadSummary
+                            }
+                        }
+                        .card()
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-                ExerciseHistoryContent(exerciseName: exercise.name, title: "History", chartHeight: 150)
+                ExerciseHistoryContent(exerciseName: exercise.name, title: "History", chartHeight: 120)
             }
         } compact: {
-            logScroll(showsRestAndLoad: true)
+            logScroll(wide: false)
                 .bottomActionBar { actionBar }
         }
         .background(Color(.systemGroupedBackground))
@@ -159,20 +174,22 @@ struct ExerciseContent: View {
 
     // MARK: Sections
 
-    private func logScroll(showsRestAndLoad: Bool) -> some View {
+    /// Wide, the target, rest clock and plates move beside the log, so the
+    /// set editor fits above the action bar without scrolling.
+    private func logScroll(wide: Bool) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: wide ? 16 : 20) {
                 header
                 if let warmup = warmupInfo {
                     warmupCard(warmup)
                 }
-                if let calculated = exercise.calculatedWeight {
-                    targetCard(calculated)
-                }
-                if showsRestAndLoad {
+                if !wide {
+                    if let calculated = exercise.calculatedWeight {
+                        targetRow(calculated).card()
+                    }
                     RestTimerBar()
                 }
-                setGroupsSection(showsLoad: showsRestAndLoad)
+                setGroupsSection(showsLoad: !wide)
                 notesSection
             }
             .padding(.horizontal, 16)
@@ -257,7 +274,7 @@ struct ExerciseContent: View {
         .card(padding: 14)
     }
 
-    private func targetCard(_ calculated: Double) -> some View {
+    private func targetRow(_ calculated: Double) -> some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Target")
@@ -276,7 +293,6 @@ struct ExerciseContent: View {
             .font(.subheadline)
             .foregroundStyle(.secondary)
         }
-        .card()
     }
 
     private func setGroupsSection(showsLoad: Bool) -> some View {
