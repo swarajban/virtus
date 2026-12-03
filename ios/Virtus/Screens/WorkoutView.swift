@@ -30,7 +30,7 @@ struct WorkoutView: View {
             ? working.first(where: { !(progress?.exerciseProgress?["\($0)"]?.isCompleted ?? false) })
             : nil
 
-        return List {
+        let list = List {
             Section {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
@@ -89,9 +89,32 @@ struct WorkoutView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .refreshable { await model.refresh(force: true) }
+
+        return Spread {
+            list
+        } trailing: {
+            // Opened sideways: the lift you're about to do, and how it went
+            // last time, beside the plan.
+            if let index = currentIndex ?? (status == .notStarted ? working.first : nil) {
+                focusPane(workout, index: index, status: status)
+            } else {
+                ScrollView {
+                    GroupedSection("Logged") {
+                        Text(summary(workout))
+                            .font(.subheadline)
+                            .monospacedDigit()
+                            .textSelection(.enabled)
+                    }
+                    .padding(16)
+                }
+            }
+        } compact: {
+            list
+        }
+        .background(Color(.systemGroupedBackground))
         .navigationTitle("Week \(workout.weekNumber) · Day \(workout.dayNumber)")
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await model.refresh(force: true) }
         .toolbar {
             if status == .completed {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -148,6 +171,48 @@ struct WorkoutView: View {
         }
         .controlSize(.large)
         .font(.body.weight(.semibold))
+    }
+
+    private func focusPane(_ workout: Workout, index: Int, status: WorkoutStatus) -> some View {
+        let exercise = model.resolve(workout, index: index)
+        return VStack(spacing: 0) {
+            GroupedSection(status == .notStarted ? "First Up" : "Up Next") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(exercise.name)
+                        .font(.title2.weight(.bold))
+                    Text(exercise.prescriptionLine)
+                        .font(.headline)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                    if let weight = exercise.calculatedWeight {
+                        Text("\(Fmt.num(weight)) lbs")
+                            .font(.system(size: 34, weight: .bold, design: .rounded))
+                            .foregroundStyle(Theme.green)
+                        if weight > 0, exercise.record?.usesBarbell == true {
+                            PlateCalculatorView(weight: weight)
+                        }
+                    }
+                    if !exercise.notes.isEmpty {
+                        NoteCallout(text: exercise.notes)
+                    }
+                    if status == .inProgress {
+                        Button {
+                            Haptics.tap()
+                            model.path.append(.exercise(workout: workoutNumber, index: index))
+                        } label: {
+                            Label("Continue", systemImage: "arrow.right").frame(maxWidth: .infinity)
+                        }
+                        .prominentButtonStyle()
+                        .controlSize(.large)
+                        .font(.body.weight(.semibold))
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            ExerciseHistoryContent(exerciseName: exercise.name, title: "History", chartHeight: 150)
+                .id(exercise.name)
+        }
     }
 
     private func statusText(_ progress: WorkoutProgress?) -> String {

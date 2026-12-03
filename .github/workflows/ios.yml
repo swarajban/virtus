@@ -1,6 +1,7 @@
 name: iOS
 
-# build:      compiles the app for the simulator on every change to ios/ (no signing).
+# build:      compiles the app for the simulator on every change to ios/ (no signing)
+#             and screenshots it on an iPhone and on iPhone Duo, open and shut.
 # testflight: archives, signs and uploads to TestFlight on pushes to main and on
 #             manual runs. Needs the App Store Connect secrets in ios/README.md.
 on:
@@ -25,33 +26,39 @@ concurrency:
 jobs:
   build:
     name: Build (simulator)
-    runs-on: macos-26
-    timeout-minutes: 30
+    # Xcode 27.1 (iOS 27.1 SDK) is what lets the app fill iPhone Duo's displays;
+    # anything older runs it letterboxed in compatibility mode.
+    runs-on: xcode-27
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
 
       - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: "27.1"
 
       - name: Generate Xcode project
         working-directory: ios
         run: |
+          xcodebuild -version
           brew install xcodegen
           xcodegen generate
 
-      - name: Pick simulator
+      - name: Pick simulators
         run: |
-          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          # Explicit devices: the iPhone Duo on iOS 27.1 (the SDK we build with),
+          # and an iPhone Pro, which the image only has on iOS 27.0 and 27.2.
+          xcrun simctl list devices available -j | python3 -c "
           import json, sys
-          devices = json.load(sys.stdin)['devices']
-          ios = sorted((k for k in devices if 'iOS' in k), key=lambda k: [int(p) for p in k.split('iOS-')[-1].split('-')])
-          phones = [d for d in devices[ios[-1]] if d['name'].startswith('iPhone') and 'Pro' in d['name'] and 'Max' not in d['name']] or [d for d in devices[ios[-1]] if d['name'].startswith('iPhone')]
-          print(phones[0]['udid'])
-          ")
-          echo "Using simulator $UDID"
-          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          runtimes = json.load(sys.stdin)['devices']
+          ios = lambda v: runtimes.get('com.apple.CoreSimulator.SimRuntime.iOS-' + v, [])
+          duo = next(d for d in ios('27-1') if d['name'] == 'iPhone Duo')
+          phone = next(d for d in ios('27-2') + ios('27-0') if d['name'].startswith('iPhone') and 'Pro' in d['name'] and 'Max' not in d['name'])
+          print(f\"UDID={phone['udid']}\")
+          print(f\"DUO_UDID={duo['udid']}\")
+          print(f\"Using {phone['name']} and {duo['name']}\", file=sys.stderr)
+          " >> "$GITHUB_ENV"
 
       - name: Build
         working-directory: ios
@@ -61,7 +68,7 @@ jobs:
             -project Virtus.xcodeproj \
             -scheme Virtus \
             -configuration Debug \
-            -destination "id=$UDID" \
+            -destination "id=$DUO_UDID" \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             | tee build.log | grep -E "error:|warning: .*(deprecated|will be an error)|BUILD (SUCCEEDED|FAILED)" || true
@@ -95,6 +102,53 @@ jobs:
           xcrun simctl ui "$UDID" appearance dark
           shoot 07-home-dark home
           shoot 08-exercise-dark exercise:1
+          xcrun simctl shutdown "$UDID"
+
+      - name: Screenshots (iPhone Duo)
+        working-directory: ios
+        run: |
+          # ci/duo/duo.py folds and turns the simulator the way Device Hub's
+          # hinge slider does, and captures whichever display is drawing.
+          # Never use `simctl io screenConfig` on a Duo: it breaks SpringBoard.
+          export DUO_UDID
+          duo="python3 ci/duo/duo.py"
+          xcrun simctl boot "$DUO_UDID" || true
+          xcrun simctl bootstatus "$DUO_UDID" -b
+          xcrun simctl status_bar "$DUO_UDID" override --time 9:41 --batteryState discharging --batteryLevel 100 || true
+          xcrun simctl install "$DUO_UDID" build/Build/Products/Debug-iphonesimulator/Virtus.app
+          BUNDLE=com.swarajban.virtus
+          # `shot` checks the top of the frame for light pixels, which a dark-mode
+          # screen doesn't have, so capture both panels and keep the lit one.
+          shoot() {
+            name=$1; route=$2
+            $duo launch $BUNDLE -- -selected-username demo -uiRoute "$route"
+            sleep 10
+            $duo shot --out screenshots --name "$name" --panel both
+            rm -f "screenshots/$name-$off.png"
+          }
+          pose() {
+            prefix=$1
+            shoot "$prefix-01-home" home
+            shoot "$prefix-02-workout" workout:1
+            shoot "$prefix-03-exercise" exercise:1
+            shoot "$prefix-04-history" history
+            xcrun simctl ui "$DUO_UDID" appearance dark
+            shoot "$prefix-08-exercise-dark" exercise:1
+            xcrun simctl ui "$DUO_UDID" appearance light
+          }
+          # Open sideways (the inner display's natural pose), then shut (outer display).
+          $duo fold open; sleep 3
+          $duo orient sideways; sleep 2
+          off=cover
+          shoot duo-open-01-home home
+          pose duo-open
+          $duo fold close; sleep 3
+          off=inner
+          pose duo-closed
+
+      - name: Check for crashes
+        if: always()
+        run: |
           # A blank screenshot is either slow launch or a crash; make crashes loud.
           crashes=$(ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i virtus || true)
           if [ -n "$crashes" ]; then
@@ -104,18 +158,12 @@ jobs:
           fi
 
       - name: Upload screenshots
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: screenshots
           path: ios/screenshots/*.png
           if-no-files-found: ignore
-
-      - name: Upload app for the Duo probe
-        run: cd ios/build/Build/Products/Debug-iphonesimulator && zip -qry "$GITHUB_WORKSPACE/app.zip" Virtus.app
-      - uses: actions/upload-artifact@v4
-        with:
-          name: app-xcode26
-          path: app.zip
 
       - name: Upload build log on failure
         if: failure()
@@ -125,80 +173,13 @@ jobs:
           path: ios/build.log
           if-no-files-found: ignore
 
-  # TEMPORARY probe: before/after Duo shots, folded and open.
-  duo-probe:
-    name: Duo probe
-    needs: build
-    runs-on: xcode-27
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v5
-      - name: Select Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: "27.1"
-      - name: Build with Xcode 27.1
-        working-directory: ios
-        run: |
-          xcodebuild -version
-          brew install xcodegen
-          xcodegen generate
-          set -o pipefail
-          xcodebuild build -project Virtus.xcodeproj -scheme Virtus -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO \
-            | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
-          grep -q "BUILD SUCCEEDED" build.log
-      - uses: actions/download-artifact@v4
-        with:
-          name: app-xcode26
-          path: old
-      - name: Probe
-        run: |
-          D="python3 ios/ci/duo/duo.py"
-          $D devices
-          export DUO_UDID=$($D devices | grep ' iOS-27-1 ' | awk '{print $1; exit}')
-          echo "Duo: $DUO_UDID"
-          xcrun simctl boot "$DUO_UDID" || true
-          xcrun simctl bootstatus "$DUO_UDID" -b
-          xcrun simctl status_bar "$DUO_UDID" override --time 9:41 --batteryState discharging --batteryLevel 100 || true
-          (cd old && unzip -q app.zip)
-          BUNDLE=com.swarajban.virtus
-          mkdir -p probe
-          go() { $D launch $BUNDLE -- -selected-username demo -uiRoute "$1"; sleep "${2:-10}"; }
-          walk() {
-            app=$1
-            $D fold close; sleep 3
-            go home 15; go home; $D shot --out probe --name "$app-closed-home"
-            go exercise:1; $D shot --out probe --name "$app-closed-exercise"
-            $D fold open; sleep 3; $D orient sideways; sleep 2
-            xcrun devicectl device info displays --device "$DUO_UDID" -j - 2>/dev/null | python3 -c 'import json,sys; [print(d.get("name"), d.get("active"), d.get("nativeSize")) for d in json.load(sys.stdin)["result"]["displays"]]' || true
-            go home; $D shot --out probe --name "$app-open-home"
-            go workout:1; $D shot --out probe --name "$app-open-workout"
-            go exercise:1; $D shot --out probe --name "$app-open-exercise"
-            go history; $D shot --out probe --name "$app-open-history"
-            $D orient upright; sleep 3
-            go exercise:1; $D shot --out probe --name "$app-upright-exercise"
-            $D orient sideways; sleep 2; $D fold book; sleep 3
-            go exercise:1; $D shot --out probe --name "$app-book-exercise"
-            $D fold open; sleep 2
-          }
-          xcrun simctl install "$DUO_UDID" old/Virtus.app
-          walk old || echo "::warning::old walk failed"
-          xcrun simctl uninstall "$DUO_UDID" $BUNDLE
-          xcrun simctl install "$DUO_UDID" ios/build/Build/Products/Debug-iphonesimulator/Virtus.app
-          walk sdk27 || echo "::warning::sdk27 walk failed"
-          ls -la probe
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: duo-probe
-          path: probe/
-
   testflight:
     name: Upload to TestFlight
     needs: build
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-    runs-on: macos-26
+    # Same toolchain as the build job: an archive from an older SDK runs
+    # letterboxed on iPhone Duo.
+    runs-on: xcode-27
     timeout-minutes: 45
     env:
       ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
@@ -223,7 +204,7 @@ jobs:
       - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: "27.1"
 
       - name: Install App Store Connect API key
         run: |

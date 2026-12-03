@@ -7,101 +7,42 @@ struct HomeView: View {
     @State private var lastScrolledTo: Int?
 
     var body: some View {
-        let workouts = model.workouts
-        let completed = workouts.filter { model.status(of: $0.workoutNumber) == .completed }.count
-        let next = model.nextWorkout
-        let weeks = Dictionary(grouping: workouts, by: \.weekNumber).sorted { $0.key < $1.key }
-
-        ScrollViewReader { proxy in
+        Spread {
+            // Opened sideways: where you are and what's next on one side of the
+            // fold, the whole program on the other.
             List {
-                Section {
-                    ProgramHeader(
-                        programName: model.selectedProgramName,
-                        cycle: model.user?.currentProgramCycle,
-                        completed: completed,
-                        total: workouts.count,
-                        isRefreshing: model.isRefreshing
-                    )
+                overviewSections
+                if let next = model.nextWorkout {
+                    nextWorkoutPreview(next)
                 }
+            }
+            .listStyle(.insetGrouped)
+            .refreshable { await model.refresh(force: true) }
+        } trailing: {
+            programList(includesOverview: false)
+        } compact: {
+            programList(includesOverview: true)
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle("Virtus")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink(value: Route.settings) {
+                    Image(systemName: "gearshape")
+                }
+                .accessibilityLabel("Settings")
+            }
+        }
+    }
 
-                if let next {
-                    Section("Up Next") {
-                        Button {
-                            Haptics.tap()
-                            model.path.append(.workout(next.workoutNumber))
-                        } label: {
-                            UpNextRow(workout: next, status: model.status(of: next.workoutNumber))
-                        }
-                        .buttonStyle(PressableStyle(scale: 0.98))
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
-                    }
+    private func programList(includesOverview: Bool) -> some View {
+        let next = model.nextWorkout
+        return ScrollViewReader { proxy in
+            List {
+                if includesOverview {
+                    overviewSections
                 }
-
-                Section {
-                    NavigationLink(value: Route.history) {
-                        Label("Exercise History", systemImage: "chart.line.uptrend.xyaxis")
-                    }
-                    NavigationLink(value: Route.exercises) {
-                        Label("Exercise Library", systemImage: "dumbbell")
-                    }
-                }
-
-                if workouts.isEmpty {
-                    ContentUnavailableView("Program data unavailable",
-                                           systemImage: "exclamationmark.triangle",
-                                           description: Text("Pull to refresh once you're online."))
-                }
-
-                ForEach(weeks, id: \.key) { entry in
-                    let week = entry.key
-                    let items = entry.value
-                    let done = items.filter { model.status(of: $0.workoutNumber) == .completed }.count
-                    let finished = done == items.count
-                    let expanded = !finished || expandedWeeks.contains(week)
-                    Section {
-                        if finished {
-                            Button {
-                                Haptics.tap()
-                                withAnimation(.snappy) {
-                                    if expandedWeeks.contains(week) { expandedWeeks.remove(week) } else { expandedWeeks.insert(week) }
-                                }
-                            } label: {
-                                HStack {
-                                    Label("\(items.count) workouts completed", systemImage: "checkmark.seal.fill")
-                                        .foregroundStyle(Theme.green)
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.footnote.weight(.semibold))
-                                        .foregroundStyle(.tertiary)
-                                        .rotationEffect(.degrees(expanded ? 90 : 0))
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityHint(expanded ? "Hides this week's workouts" : "Shows this week's workouts")
-                        }
-                        if expanded {
-                            ForEach(items) { workout in
-                                NavigationLink(value: Route.workout(workout.workoutNumber)) {
-                                    WorkoutRow(workout: workout,
-                                               progress: model.progress[workout.workoutNumber],
-                                               isNext: workout.workoutNumber == next?.workoutNumber)
-                                }
-                                .id(workout.workoutNumber)
-                            }
-                        }
-                    } header: {
-                        HStack {
-                            Text("Week \(week)")
-                            Spacer()
-                            if !finished {
-                                Text("\(done)/\(items.count)").monospacedDigit()
-                            }
-                        }
-                    }
-                    .id("week-\(week)")
-                }
+                weekSections
             }
             .listStyle(.insetGrouped)
             .refreshable { await model.refresh(force: true) }
@@ -111,14 +52,130 @@ struct HomeView: View {
                 if model.path.isEmpty { scrollToNext(proxy, next: next) }
             }
         }
-        .navigationTitle("Virtus")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink(value: Route.settings) {
-                    Image(systemName: "gearshape")
+    }
+
+    @ViewBuilder
+    private var overviewSections: some View {
+        let workouts = model.workouts
+        let completed = workouts.filter { model.status(of: $0.workoutNumber) == .completed }.count
+        Section {
+            ProgramHeader(
+                programName: model.selectedProgramName,
+                cycle: model.user?.currentProgramCycle,
+                completed: completed,
+                total: workouts.count,
+                isRefreshing: model.isRefreshing
+            )
+        }
+
+        if let next = model.nextWorkout {
+            Section("Up Next") {
+                Button {
+                    Haptics.tap()
+                    model.path.append(.workout(next.workoutNumber))
+                } label: {
+                    UpNextRow(workout: next, status: model.status(of: next.workoutNumber))
                 }
-                .accessibilityLabel("Settings")
+                .buttonStyle(PressableStyle(scale: 0.98))
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
             }
+        }
+
+        Section {
+            NavigationLink(value: Route.history) {
+                Label("Exercise History", systemImage: "chart.line.uptrend.xyaxis")
+            }
+            NavigationLink(value: Route.exercises) {
+                Label("Exercise Library", systemImage: "dumbbell")
+            }
+        }
+
+        if workouts.isEmpty {
+            ContentUnavailableView("Program data unavailable",
+                                   systemImage: "exclamationmark.triangle",
+                                   description: Text("Pull to refresh once you're online."))
+        }
+    }
+
+    /// The next workout's lifts, so the open phone shows what's coming without a tap.
+    private func nextWorkoutPreview(_ workout: Workout) -> some View {
+        let progress = model.progress[workout.workoutNumber]
+        return Section("In This Workout") {
+            ForEach(workout.workingIndices, id: \.self) { index in
+                let exercise = model.resolve(workout, index: index)
+                let done = progress?.exerciseProgress?["\(index)"]?.isCompleted ?? false
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(done ? Theme.green : Color(.tertiaryLabel))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(exercise.name)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(done ? Color.secondary : Color.primary)
+                        Text(exercise.calculatedWeight.map { "\(exercise.prescriptionLine) · \(Fmt.num($0)) lbs" }
+                             ?? exercise.prescriptionLine)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var weekSections: some View {
+        let next = model.nextWorkout
+        let weeks = Dictionary(grouping: model.workouts, by: \.weekNumber).sorted { $0.key < $1.key }
+        ForEach(weeks, id: \.key) { entry in
+            let week = entry.key
+            let items = entry.value
+            let done = items.filter { model.status(of: $0.workoutNumber) == .completed }.count
+            let finished = done == items.count
+            let expanded = !finished || expandedWeeks.contains(week)
+            Section {
+                if finished {
+                    Button {
+                        Haptics.tap()
+                        withAnimation(.snappy) {
+                            if expandedWeeks.contains(week) { expandedWeeks.remove(week) } else { expandedWeeks.insert(week) }
+                        }
+                    } label: {
+                        HStack {
+                            Label("\(items.count) workouts completed", systemImage: "checkmark.seal.fill")
+                                .foregroundStyle(Theme.green)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .rotationEffect(.degrees(expanded ? 90 : 0))
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(expanded ? "Hides this week's workouts" : "Shows this week's workouts")
+                }
+                if expanded {
+                    ForEach(items) { workout in
+                        NavigationLink(value: Route.workout(workout.workoutNumber)) {
+                            WorkoutRow(workout: workout,
+                                       progress: model.progress[workout.workoutNumber],
+                                       isNext: workout.workoutNumber == next?.workoutNumber)
+                        }
+                        .id(workout.workoutNumber)
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("Week \(week)")
+                    Spacer()
+                    if !finished {
+                        Text("\(done)/\(items.count)").monospacedDigit()
+                    }
+                }
+            }
+            .id("week-\(week)")
         }
     }
 

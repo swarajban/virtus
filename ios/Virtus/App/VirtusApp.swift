@@ -37,6 +37,7 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(RestTimer.self) private var timer
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage(KeepAwake.settingKey) private var keepAwakeEnabled = true
 
     var body: some View {
@@ -83,11 +84,24 @@ struct RootView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            // Floats above the exercise screen's action bar.
-            SyncBanner()
-                .padding(.bottom, 76)
-                .animation(.spring(duration: 0.3), value: model.sync.lastNetworkError != nil)
+            // Floats above the exercise screen's action bar, which sits on the
+            // leading side of the fold when the window is spread.
+            if horizontalSizeClass == .regular {
+                GeometryReader { proxy in
+                    syncBanner
+                        .frame(width: SpreadGutter.frame(in: proxy)?.minX ?? proxy.size.width,
+                               height: proxy.size.height, alignment: .bottom)
+                }
+            } else {
+                syncBanner
+            }
         }
+    }
+
+    private var syncBanner: some View {
+        SyncBanner()
+            .padding(.bottom, 76)
+            .animation(.spring(duration: 0.3), value: model.sync.lastNetworkError != nil)
     }
 
     /// Inputs that change the keep-awake decision immediately.
