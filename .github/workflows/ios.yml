@@ -110,6 +110,13 @@ jobs:
           path: ios/screenshots/*.png
           if-no-files-found: ignore
 
+      - name: Upload app for the Duo probe
+        run: cd ios/build/Build/Products/Debug-iphonesimulator && zip -qry "$GITHUB_WORKSPACE/app.zip" Virtus.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-xcode26
+          path: app.zip
+
       - name: Upload build log on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -117,6 +124,88 @@ jobs:
           name: build-log
           path: ios/build.log
           if-no-files-found: ignore
+
+  # TEMPORARY probe: what the iPhone Duo simulator exposes on the xcode-27 image.
+  duo-probe:
+    name: Duo probe
+    needs: build
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: Inventory
+        run: |
+          set -x
+          sudo xcode-select -s /Applications/Xcode_27.1.app
+          xcodebuild -version
+          xcrun simctl list runtimes
+          xcrun simctl list devices available | grep -i -E 'duo|==' || true
+          xcrun simctl list devicetypes -j | python3 -c 'import json,sys; [print(json.dumps(d, indent=1)) for d in json.load(sys.stdin)["devicetypes"] if "Duo" in d["name"]]'
+          for p in $(find /Applications/Xcode_27.1.app /Library/Developer/CoreSimulator -path '*iPhone Duo.simdevicetype' -maxdepth 12 2>/dev/null); do
+            echo "== $p"; find "$p" -maxdepth 4 | head -40
+            for f in $(find "$p" -name '*.plist'); do echo "-- $f"; plutil -p "$f" | head -200; done
+          done
+          find /Applications/Xcode_27.1.app/Contents/Developer -maxdepth 6 \( -iname '*posture*' -o -iname '*hinge*' -o -iname '*fold*' -o -iname '*devicehub*' -o -iname '*device hub*' \) 2>/dev/null | head -40
+          strings "$(xcrun -f simctl)" | grep -i -E 'posture|hinge|fold|pose' | head -40 || true
+          ls /Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/ 2>/dev/null | head
+          strings /Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator 2>/dev/null | grep -i -E 'posture|hinge|fold' | head -60 || true
+      - name: Build with Xcode 27.1
+        working-directory: ios
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          set -o pipefail
+          xcodebuild build -project Virtus.xcodeproj -scheme Virtus -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO \
+            | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build.log
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-xcode26
+          path: old
+      - name: Probe displays
+        run: |
+          to() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          for rt, devs in json.load(sys.stdin)["devices"].items():
+              for d in devs:
+                  if d["name"] == "iPhone Duo": print(rt, d["udid"], file=sys.stderr); print(d["udid"]); sys.exit(0)
+          sys.exit("no duo")')
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          mkdir -p probe
+          to 20 xcrun simctl io "$UDID" enumerate | tee probe/enumerate-0.txt
+          (cd old && unzip -q app.zip)
+          BUNDLE=com.swarajban.virtus
+          shots() { tag=$1; for d in 1 2 3 4 internal external primary; do to 20 xcrun simctl io "$UDID" screenshot --display=$d "probe/$tag-d$d.png" 2>&1 | tail -1; done; }
+          launch() { xcrun simctl terminate "$UDID" $BUNDLE 2>/dev/null || true; xcrun simctl launch "$UDID" $BUNDLE -selected-username demo -uiRoute "$1"; sleep 12; }
+          xcrun simctl install "$UDID" old/Virtus.app
+          launch home; launch home; shots old-initial
+          for d in 1 2 3; do
+            echo "=== power experiments on display $d"
+            for o in 1 2 3; do [ $o = $d ] || to 20 xcrun simctl io "$UDID" screenConfig --display=$o power off 2>&1 | tail -2; done
+            to 20 xcrun simctl io "$UDID" screenConfig --display=$d power on 2>&1 | tail -2
+            sleep 5
+            to 20 xcrun simctl io "$UDID" enumerate > "probe/enumerate-p$d.txt" 2>&1
+            launch home; shots "old-p$d"
+          done
+          xcrun simctl uninstall "$UDID" $BUNDLE
+          xcrun simctl install "$UDID" ios/build/Build/Products/Debug-iphonesimulator/Virtus.app
+          for d in 1 2 3; do
+            for o in 1 2 3; do [ $o = $d ] || to 20 xcrun simctl io "$UDID" screenConfig --display=$o power off >/dev/null 2>&1; done
+            to 20 xcrun simctl io "$UDID" screenConfig --display=$d power on >/dev/null 2>&1
+            sleep 5
+            launch home; launch home; shots "new-p$d-home"
+            launch exercise:1; shots "new-p$d-exercise"
+          done
+          ls -la probe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: duo-probe
+          path: probe/
 
   testflight:
     name: Upload to TestFlight
