@@ -1,13 +1,35 @@
 import Charts
 import SwiftUI
 
-/// All-time history for one exercise: top-set chart + one row per session
-/// (exercise-history-modal.tsx).
+/// All-time history for one exercise in a sheet (exercise-history-modal.tsx).
 struct ExerciseHistorySheet: View {
     let exerciseName: String
 
-    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ExerciseHistoryContent(exerciseName: exerciseName)
+                .navigationTitle(exerciseName)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                    }
+                }
+        }
+        .presentationDragIndicator(.visible)
+    }
+}
+
+/// Top-set chart + one row per session for one exercise. Shown in the history
+/// sheet, and beside the log when iPhone Duo is open.
+struct ExerciseHistoryContent: View {
+    let exerciseName: String
+    var title: String? = nil
+    var chartHeight: CGFloat = 200
+
+    @Environment(AppModel.self) private var model
     @State private var sessions: [HistorySession] = []
     @State private var isLoading = true
     @State private var loadError: String?
@@ -15,61 +37,51 @@ struct ExerciseHistorySheet: View {
     @State private var deletingKey: String?
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if isLoading && sessions.isEmpty {
-                    ProgressView("Loading exercise history…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let loadError, sessions.isEmpty {
-                    ContentUnavailableView {
-                        Label("Couldn't load history", systemImage: "wifi.exclamationmark")
-                    } description: {
-                        Text(loadError)
-                    } actions: {
-                        Button("Try Again") { Task { await load() } }
+        Group {
+            if isLoading && sessions.isEmpty {
+                ProgressView("Loading exercise history…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let loadError, sessions.isEmpty {
+                ContentUnavailableView {
+                    Label("Couldn't load history", systemImage: "wifi.exclamationmark")
+                } description: {
+                    Text(loadError)
+                } actions: {
+                    Button("Try Again") { Task { await load() } }
+                }
+            } else if sessions.isEmpty {
+                ContentUnavailableView("No history yet", systemImage: "chart.xyaxis.line",
+                                       description: Text("No history available for this exercise."))
+            } else {
+                List {
+                    if let title {
+                        Section(title) { chartRow }
+                    } else {
+                        Section { chartRow }
                     }
-                } else if sessions.isEmpty {
-                    ContentUnavailableView("No history yet", systemImage: "chart.xyaxis.line",
-                                           description: Text("No history available for this exercise."))
-                } else {
-                    List {
-                        Section {
-                            chart
-                                .frame(height: 200)
-                                .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 16))
-                        }
-                        Section("Sessions") {
-                            ForEach(sessions) { session in
-                                sessionRow(session)
-                                    .swipeActions {
-                                        if !session.ids.isEmpty {
-                                            Button("Delete", role: .destructive) { pendingDelete = session }
-                                        }
+                    Section("Sessions") {
+                        ForEach(sessions) { session in
+                            sessionRow(session)
+                                .swipeActions {
+                                    if !session.ids.isEmpty {
+                                        Button("Delete", role: .destructive) { pendingDelete = session }
                                     }
-                            }
+                                }
                         }
                     }
-                }
-            }
-            .navigationTitle(exerciseName)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-            .confirmationDialog(
-                deleteTitle,
-                isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-                titleVisibility: .visible
-            ) {
-                Button("Delete", role: .destructive) {
-                    if let session = pendingDelete { Task { await delete(session) } }
                 }
             }
         }
+        .confirmationDialog(
+            deleteTitle,
+            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Delete", role: .destructive) {
+                if let session = pendingDelete { Task { await delete(session) } }
+            }
+        }
         .task { await load() }
-        .presentationDragIndicator(.visible)
     }
 
     private var deleteTitle: String {
@@ -77,6 +89,12 @@ struct ExerciseHistorySheet: View {
         return session.groups.count > 1
             ? "Delete all \(session.groups.count) set groups from \(Fmt.date(session.date))?"
             : "Delete this exercise record?"
+    }
+
+    private var chartRow: some View {
+        chart
+            .frame(height: chartHeight)
+            .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 16))
     }
 
     private var chart: some View {
@@ -163,6 +181,8 @@ struct HistoryListView: View {
     @State private var loadError: String?
     @State private var search = ""
     @State private var selected: SelectedName?
+    /// The exercise shown beside the list when the window is wide.
+    @State private var inlineName: String?
 
     private struct SelectedName: Identifiable {
         let name: String
@@ -194,6 +214,31 @@ struct HistoryListView: View {
 
     var body: some View {
         let groups = self.groups
+        Spread {
+            nameList(groups, inline: true)
+        } trailing: {
+            if let name = inlineName ?? entries.first?.exerciseName {
+                ExerciseHistoryContent(exerciseName: name, title: name)
+                    .id(name)
+            } else if !isLoading {
+                ContentUnavailableView("Progress charts", systemImage: "chart.xyaxis.line",
+                                       description: Text("Each exercise's top sets show up here once you've logged them."))
+            }
+        } compact: {
+            nameList(groups, inline: false)
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle("Exercise History")
+        .searchable(text: $search, prompt: "Search exercises")
+        .task { await load() }
+        .sheet(item: $selected) { selection in
+            ExerciseHistorySheet(exerciseName: selection.name)
+        }
+    }
+
+    /// Wide windows show the picked exercise beside the list; otherwise it
+    /// opens in a sheet.
+    private func nameList(_ groups: [NameGroup], inline: Bool) -> some View {
         List {
             if isLoading && entries.isEmpty {
                 HStack { Spacer(); ProgressView("Loading exercise history…"); Spacer() }
@@ -215,7 +260,11 @@ struct HistoryListView: View {
             } else {
                 ForEach(groups) { group in
                     Button {
-                        selected = SelectedName(name: group.name)
+                        if inline {
+                            inlineName = group.name
+                        } else {
+                            selected = SelectedName(name: group.name)
+                        }
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
@@ -242,16 +291,12 @@ struct HistoryListView: View {
                                 .tint(.purple)
                         }
                     }
+                    .listRowBackground(inline && group.name == (inlineName ?? entries.first?.exerciseName)
+                                       ? Color(.tertiarySystemFill) : nil)
                 }
             }
         }
-        .navigationTitle("Exercise History")
-        .searchable(text: $search, prompt: "Search exercises")
         .refreshable { await load() }
-        .task { await load() }
-        .sheet(item: $selected) { selection in
-            ExerciseHistorySheet(exerciseName: selection.name)
-        }
     }
 
     private func load() async {

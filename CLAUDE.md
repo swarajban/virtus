@@ -61,9 +61,10 @@ Key invariants, mirroring `client/src/lib/storage.ts`:
 ### Verifying changes (no Mac needed)
 
 There's no Swift toolchain in the Linux sandbox and no Mac to borrow. Capy's cloud iPhones and remote mobile builds weren't available to agents in this project when last checked (2026-11-20), so **CI is the compiler.** Push a branch and the `iOS` workflow's `build` job:
-1. generates the project with XcodeGen and builds it for the simulator. Compile errors show up in the job log as `error:` lines.
+1. runs on GitHub's `xcode-27` image with **Xcode 27.1**, generates the project with XcodeGen and builds it for the simulator. Compile errors show up in the job log as `error:` lines.
 2. launches the app in an iPhone simulator as the shared **`demo`** user, never a real user, and screenshots Home, a Workout, an Exercise, History, Settings and 1RM in light mode, plus Home and Exercise in dark mode.
-3. fails if the app crashed, and uploads the PNGs as the `screenshots` artifact.
+3. does the same on the **iPhone Duo** simulator, open sideways (`duo-open-*-inner.png`) and shut (`duo-closed-*-cover.png`): Home, Workout, Exercise and History, plus Exercise in dark mode.
+4. fails if the app crashed, and uploads the PNGs as the `screenshots` artifact.
 
 The workflow runs on pull requests that touch `ios/`, `client/public/powerbuilding_data.json` or the workflow file. To check your work, download the run's screenshots with `gh` and look at the images:
 
@@ -73,6 +74,14 @@ gh run download <run-id> -n screenshots -D /tmp/shots    # the PNGs listed above
 ```
 
 Artifacts expire after 90 days. On a failed build, the `build-log` artifact holds the full `xcodebuild` output. To screenshot a new screen, add a case to `openLaunchRoute()` in `ios/Virtus/App/VirtusApp.swift` (debug builds only) and a matching `shoot` line in the workflow.
+
+### iPhone Duo
+
+Build with Xcode 27.1 or later. An app built with an older SDK runs letterboxed in compatibility mode on the Duo's inner display; only the iOS 27.1 SDK fills both displays. Shut, the app gets a 466×678 pt window with the system's bar column on the trailing edge. Open sideways, 951×669 pt with the fold at x 455.5–495.5; open upright, 669×951 pt with the fold across the middle.
+
+`Spread` (`ios/Virtus/UI/Spread.swift`) puts two panes side by side when the window is regular width and wider than tall, with the gutter on the fold's division region; otherwise each screen shows its phone layout. Folded and on every other iPhone, nothing changes.
+
+`ios/ci/duo/duo.py` (vendored, MIT) folds and turns the Duo simulator from CI the way Device Hub's hinge slider does. Never run `simctl io <duo> screenConfig`: it leaves SpringBoard crash-looping.
 
 Tips:
 - Re-read Swift diffs for compile errors before pushing. Each CI round trip takes about 5 minutes.

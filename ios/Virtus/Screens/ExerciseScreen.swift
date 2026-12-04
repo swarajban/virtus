@@ -76,26 +76,43 @@ struct ExerciseContent: View {
     private var topWeight: Double { rows.map(\.group).topSet.weight ?? 0 }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                header
-                if let warmup = warmupInfo {
-                    warmupCard(warmup)
-                }
-                if let calculated = exercise.calculatedWeight {
-                    targetCard(calculated)
-                }
-                RestTimerBar()
-                setGroupsSection
-                notesSection
+        Spread {
+            // Opened sideways: the lift and its log on one side of the fold,
+            // with the action bar laid out below them rather than floating over
+            // the editor; the rest clock, target, plates and past sessions on
+            // the other.
+            VStack(spacing: 0) {
+                logScroll(wide: true)
+                actionBar
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 24)
+        } trailing: {
+            VStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 16) {
+                    RestTimerBar()
+                    if exercise.calculatedWeight != nil || hasLoadSummary {
+                        VStack(spacing: 12) {
+                            if let calculated = exercise.calculatedWeight {
+                                targetRow(calculated)
+                            }
+                            if exercise.calculatedWeight != nil && hasLoadSummary {
+                                Divider()
+                            }
+                            if hasLoadSummary {
+                                loadSummary
+                            }
+                        }
+                        .card()
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                ExerciseHistoryContent(exerciseName: exercise.name, title: "History", chartHeight: 120)
+            }
+        } compact: {
+            logScroll(wide: false)
+                .bottomActionBar { actionBar }
         }
-        .scrollDismissesKeyboard(.interactively)
         .background(Color(.systemGroupedBackground))
-        .bottomActionBar { actionBar }
         .navigationTitle("Exercise \(workingPosition.current) of \(workingPosition.total)")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -157,6 +174,32 @@ struct ExerciseContent: View {
 
     // MARK: Sections
 
+    /// Wide, the target, rest clock and plates move beside the log, so the
+    /// set editor fits above the action bar without scrolling.
+    private func logScroll(wide: Bool) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: wide ? 16 : 20) {
+                header
+                if let warmup = warmupInfo {
+                    warmupCard(warmup)
+                }
+                if !wide {
+                    if let calculated = exercise.calculatedWeight {
+                        targetRow(calculated).card()
+                    }
+                    RestTimerBar()
+                }
+                setGroupsSection(showsLoad: !wide)
+                notesSection
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 24)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(Color(.systemGroupedBackground))
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -179,7 +222,7 @@ struct ExerciseContent: View {
                 .minimumScaleFactor(0.7)
                 .lineLimit(2)
 
-            Text(prescriptionLine)
+            Text(exercise.prescriptionLine)
                 .font(.title3.weight(.medium))
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
@@ -231,7 +274,7 @@ struct ExerciseContent: View {
         .card(padding: 14)
     }
 
-    private func targetCard(_ calculated: Double) -> some View {
+    private func targetRow(_ calculated: Double) -> some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Target")
@@ -250,10 +293,9 @@ struct ExerciseContent: View {
             .font(.subheadline)
             .foregroundStyle(.secondary)
         }
-        .card()
     }
 
-    private var setGroupsSection: some View {
+    private func setGroupsSection(showsLoad: Bool) -> some View {
         GroupedSection("Sets, reps & weight") {
             if rows.count > 1 {
                 Text("\(rows.count) groups").font(.footnote).foregroundStyle(.secondary)
@@ -278,22 +320,31 @@ struct ExerciseContent: View {
                 .buttonStyle(.borderless)
                 .tint(Theme.green)
 
-                if (exercise.oneRM ?? 0) > 0 && topWeight > 0 || (topWeight > 0 && exercise.record?.usesBarbell == true) {
+                if showsLoad && hasLoadSummary {
                     Divider()
-                    VStack(spacing: 10) {
-                        if let oneRM = exercise.oneRM, oneRM > 0, topWeight > 0 {
-                            Text("\(WorkoutMath.actualPercentage(weight: topWeight, oneRM: oneRM)) of 1RM\(rows.count > 1 ? " (top set)" : "")")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.secondary)
-                        }
-                        if topWeight > 0, exercise.record?.usesBarbell == true {
-                            PlateCalculatorView(weight: topWeight)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
+                    loadSummary
                 }
             }
         }
+    }
+
+    private var hasLoadSummary: Bool {
+        topWeight > 0 && ((exercise.oneRM ?? 0) > 0 || exercise.record?.usesBarbell == true)
+    }
+
+    /// Top set as a share of the 1RM, and how to load the bar for it.
+    private var loadSummary: some View {
+        VStack(spacing: 10) {
+            if let oneRM = exercise.oneRM, oneRM > 0, topWeight > 0 {
+                Text("\(WorkoutMath.actualPercentage(weight: topWeight, oneRM: oneRM)) of 1RM\(rows.count > 1 ? " (top set)" : "")")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            if topWeight > 0, exercise.record?.usesBarbell == true {
+                PlateCalculatorView(weight: topWeight)
+            }
+        }
+        .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder
@@ -441,13 +492,6 @@ struct ExerciseContent: View {
         )
     }
 
-    private var prescriptionLine: String {
-        var line = exercise.base.prescription.replacingOccurrences(of: " x ", with: " × ")
-        if let pct = exercise.base.loadPercentage { line += " @ \(Fmt.num(pct))%" }
-        if let rpe = exercise.base.rpe { line += " · RPE \(Fmt.num(rpe))" }
-        return line
-    }
-
     /// "Exercise N of M" counts working sets only.
     private var workingPosition: (current: Int, total: Int) {
         let total = all.filter { !$0.isWarmup }.count
@@ -534,5 +578,15 @@ struct ExerciseContent: View {
             guard !Task.isCancelled else { return }
             if next < count { navigate(next) } else { finish() }
         }
+    }
+}
+
+extension ResolvedExercise {
+    /// "3 × 5 @ 80% · RPE 8"
+    var prescriptionLine: String {
+        var line = base.prescription.replacingOccurrences(of: " x ", with: " × ")
+        if let pct = base.loadPercentage { line += " @ \(Fmt.num(pct))%" }
+        if let rpe = base.rpe { line += " · RPE \(Fmt.num(rpe))" }
+        return line
     }
 }
